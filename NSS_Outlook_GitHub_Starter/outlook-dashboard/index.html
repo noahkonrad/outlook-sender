@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>Noah's Weather Service — Outlook Desk</title>
+<style>
+:root{color-scheme:dark;font:16px system-ui;background:#071525;color:#eef5fc}
+*{box-sizing:border-box}body{margin:0}.wrap{max-width:1050px;margin:auto;padding:22px}
+header{padding:12px 0 20px;border-bottom:1px solid #29435c}.eyebrow{color:#70c9ed;letter-spacing:.14em;font-size:12px;font-weight:700}
+h1{font-size:clamp(28px,5vw,42px);margin:8px 0}p,.muted{color:#afc1d2;line-height:1.55}
+.panel{background:#10263d;border:1px solid #2a4661;border-radius:12px;padding:18px;margin:16px 0}
+.grid{display:grid;grid-template-columns:minmax(0,1.5fr) minmax(260px,1fr);gap:16px}
+.fields{display:grid;grid-template-columns:1fr 1fr;gap:12px}.full{grid-column:1/-1}
+label{display:block;font-size:13px;font-weight:650;margin:8px 0}
+input,select,textarea{display:block;width:100%;margin-top:6px;padding:11px;border:1px solid #3b5873;border-radius:7px;background:#071a2c;color:#fff;font:inherit}
+textarea{min-height:100px;resize:vertical}.btn{padding:11px 15px;border:0;border-radius:7px;font-weight:700;cursor:pointer;margin:12px 8px 0 0}
+.primary{background:#70c9ed;color:#061725}.secondary{background:transparent;color:#fff;border:1px solid #52708b}.issue{background:#8e3737;color:#fff}
+.notice{padding:12px;border:1px solid #35516b;border-radius:8px;background:#091c2e;color:#c5d4e1;margin:12px 0;font-size:13px}
+.warn{border-color:#8a6c34;color:#f4dba3}.ok{border-color:#34785e;color:#a9f0d0}.err{border-color:#9a4747;color:#ffc2c2}
+.hidden{display:none!important}.entry{padding:12px 0;border-top:1px solid #2a4661}.small{font-size:12px;color:#a9bdce}
+@media(max-width:760px){.grid,.fields{grid-template-columns:1fr}.full{grid-column:auto}}
+</style>
+</head>
+<body><main class="wrap">
+<header><div class="eyebrow">NOAH'S WEATHER SERVICE • INTERNAL OPERATIONS</div>
+<h1>NSS Outlook Desk</h1><p>Prepare, review and issue independent NSS weather Outlooks to eligible registered Discord servers.</p></header>
+
+<section id="login" class="panel">
+<h2>Operator sign-in</h2>
+<label>Dashboard access key<input id="accessKey" type="password" autocomplete="current-password"></label>
+<button class="btn primary" id="connect">Connect to bot</button>
+<div id="loginStatus" class="notice">The access key is entered at runtime and is not stored in this GitHub page.</div>
+</section>
+
+<div id="app" class="hidden">
+<div class="grid">
+<section class="panel">
+<h2>Create an Outlook</h2>
+<div class="notice warn">Issuing sends to every enabled registered server with a configured notification channel. Review the content and valid period before issuing.</div>
+<form id="outlookForm">
+<div class="fields">
+<label class="full">Outlook title *<input id="title" maxlength="180" required></label>
+<label>Outlook type<select id="type"><option>Snowfall</option><option>Snow Squall</option><option>Winter Weather</option><option>Blowing Snow</option><option>Freezing Rain / Ice</option><option>Wind</option><option>Temperature</option><option>Other</option></select></label>
+<label>Confidence<select id="confidence"><option>Low</option><option>Low to Moderate</option><option selected>Moderate</option><option>Moderate to High</option><option>High</option></select></label>
+<label class="full">Affected area *<input id="area" maxlength="1000" required></label>
+<label>Valid from *<input id="from" type="datetime-local" required></label>
+<label>Valid until *<input id="until" type="datetime-local" required></label>
+<label class="full">Main Outlook message *<textarea id="summary" maxlength="3500" required></textarea></label>
+<label class="full">Forecast discussion<textarea id="details" maxlength="3500"></textarea></label>
+<label class="full">Additional notes<textarea id="notes" maxlength="1200"></textarea></label>
+<label class="full">HTTPS source link (optional)<input id="source" type="url" maxlength="500" placeholder="https://..."></label>
+</div>
+<button type="button" class="btn secondary" id="review">Review before issuing</button>
+<button type="reset" class="btn secondary">Clear form</button>
+</form>
+<div id="preview" class="notice hidden"></div>
+<div id="confirmArea" class="hidden"><button id="issue" class="btn issue">Confirm and issue to all servers</button><button id="cancel" class="btn secondary">Cancel</button></div>
+<div id="result" class="notice hidden" role="status"></div>
+</section>
+<aside>
+<section class="panel"><h2>Connection</h2>
+<p>Bot bridge: <b id="bridgeStatus">—</b></p><p>Base44 server list: <b id="baseStatus">—</b></p><p>Discord: <b id="discordStatus">—</b></p>
+<p>Eligible servers: <b id="serverCount">—</b></p><button class="btn secondary" id="refresh">Refresh status</button>
+</section>
+<section class="panel"><h2>Recent Outlooks</h2><div id="history" class="muted">Connect to load history.</div></section>
+</aside>
+</div>
+</div>
+<p class="small">Independent NSS Outlook product. Not an official ECCC watch or warning. This dashboard uses a separate Outlook delivery route; it must not use the existing NWS warning queue.</p>
+</main>
+<script>
+(() => {
+"use strict";
+// Replace this with the HTTPS Cloudflare Tunnel URL for your running local bot bridge.
+// Example: https://your-random-name.trycloudflare.com
+const API_BASE = "REPLACE_WITH_YOUR_HTTPS_TUNNEL_URL";
+const $ = id => document.getElementById(id);
+let accessKey = "", draft = null;
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+function notice(el, text, cls=""){el.className="notice "+cls;el.textContent=text;el.classList.remove("hidden");}
+async function api(path, options={}) {
+  if (!API_BASE.startsWith("https://") || API_BASE.includes("REPLACE_")) throw new Error("Set API_BASE in index.html to your active HTTPS tunnel URL.");
+  const response = await fetch(API_BASE + path, {
+    ...options, cache:"no-store",
+    headers:{"Content-Type":"application/json","X-NSS-Token":accessKey,...(options.headers||{})}
+  });
+  let data={}; try{data=await response.json();}catch{}
+  if(!response.ok || data.ok===false) throw new Error(data.error || `HTTP ${response.status}`);
+  return data;
+}
+async function refresh(){
+  const d=await api("/api/status");
+  $("bridgeStatus").textContent="Online";
+  $("baseStatus").textContent=d.base44;
+  $("discordStatus").textContent=d.discord;
+  $("serverCount").textContent=d.eligible_servers;
+}
+async function loadHistory(){
+  const d=await api("/api/outlooks");
+  $("history").innerHTML=d.items.length ? d.items.map(x =>
+    `<div class="entry"><b>${esc(x.payload.title)}</b><div class="small">${esc(x.outlook_id)} • ${esc(new Date(x.created_at).toLocaleString())}</div><div class="small">${esc(x.status.toUpperCase())} • ${x.sent_count} delivered • ${x.failed_count} failed</div></div>`
+  ).join("") : "No Outlooks issued yet.";
+}
+$("connect").onclick=async()=>{
+  accessKey=$("accessKey").value.trim();
+  if(!accessKey){notice($("loginStatus"),"Enter your dashboard access key.","err");return;}
+  $("connect").disabled=true;
+  try{await refresh();await loadHistory();$("login").classList.add("hidden");$("app").classList.remove("hidden");}
+  catch(e){notice($("loginStatus"),e.message,"err");}
+  finally{$("connect").disabled=false;}
+};
+$("refresh").onclick=async()=>{try{await refresh();await loadHistory();}catch(e){notice($("result"),e.message,"err");}};
+$("review").onclick=()=>{
+  if(!$("outlookForm").reportValidity())return;
+  draft={title:$("title").value.trim(),outlook_type:$("type").value,confidence:$("confidence").value,
+    affected_area:$("area").value.trim(),valid_from:$("from").value,valid_to:$("until").value,
+    summary:$("summary").value.trim(),details:$("details").value.trim(),notes:$("notes").value.trim(),source_url:$("source").value.trim()};
+  if(new Date(draft.valid_to)<=new Date(draft.valid_from)){notice($("result"),"The end time must be later than the start time.","err");return;}
+  if(draft.source_url && !draft.source_url.startsWith("https://")){notice($("result"),"Source links must use HTTPS.","err");return;}
+  $("preview").innerHTML=`<b>REVIEW — NOT SENT</b><br><br><b>${esc(draft.title)}</b><br>${esc(draft.outlook_type)} • ${esc(draft.confidence)} confidence<br><b>Area:</b> ${esc(draft.affected_area)}<br><b>Valid:</b> ${esc(draft.valid_from)} to ${esc(draft.valid_to)}<br><br>${esc(draft.summary)}<br><br>Distribution: all eligible registered servers.`;
+  $("preview").classList.remove("hidden");$("confirmArea").classList.remove("hidden");
+};
+$("cancel").onclick=()=>{draft=null;$("preview").classList.add("hidden");$("confirmArea").classList.add("hidden");};
+$("issue").onclick=async()=>{
+  if(!draft || !confirm("Issue this Outlook to ALL eligible registered Discord servers?\n\n"+draft.title))return;
+  $("issue").disabled=true;notice($("result"),"Sending Outlook…");
+  try{
+    const d=await api("/api/issue",{method:"POST",body:JSON.stringify({...draft,confirmed:true})});
+    notice($("result"),`${d.outlook_id}: ${d.sent}/${d.targeted} delivered; ${d.failed} failed. Status: ${d.status}.`,d.failed?"warn":"ok");
+    draft=null;$("outlookForm").reset();$("preview").classList.add("hidden");$("confirmArea").classList.add("hidden");
+    await refresh();await loadHistory();
+  }catch(e){notice($("result"),"Issue result: "+e.message,"err");}
+  finally{$("issue").disabled=false;}
+};
+$("outlookForm").onreset=()=>{draft=null;$("preview").classList.add("hidden");$("confirmArea").classList.add("hidden");};
+const toLocal = d => new Date(d.getTime()-d.getTimezoneOffset()*60000).toISOString().slice(0,16);
+$("from").value=toLocal(new Date());$("until").value=toLocal(new Date(Date.now()+86400000));
+})();
+</script></body></html>
